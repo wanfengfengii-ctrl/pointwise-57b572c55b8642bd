@@ -1,8 +1,10 @@
 import json
 from dataclasses import dataclass
 
-from bench.cuts import OrderSelectionConflict, execute_confirmed_cut
+from bench.cuts import (OrderSelectionConflict, WholeCutEntryBlocked,
+                         execute_confirmed_cut, whole_entry_blocked)
 from bench.geometry import BladeRun, CutLine
+from bench.pieces import read_piece
 from bench.receipts import CutReceipt
 from desk.selection import CutSelection, resolve_selection
 from proof.intake import transaction
@@ -24,6 +26,9 @@ def init_orders(db):
 
 def issue_order(db, paper: str, piece_id: int, line: CutLine) -> CutOrder:
     with transaction(db):
+        piece = read_piece(db, piece_id)
+        if piece.paper == paper and whole_entry_blocked(db, piece):
+            raise WholeCutEntryBlocked()
         selection = resolve_selection(db, paper, piece_id, line)
         run = selection.run
         cursor = db.execute('''INSERT INTO cut_orders (paper, piece_id, axis, position, run)

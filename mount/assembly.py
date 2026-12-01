@@ -3,6 +3,7 @@ from dataclasses import asdict, dataclass
 
 from bench.pickup import Pickup, read_pickup
 from bench.pieces import read_piece
+from bench.shape import shape_from_json
 from mount.fit import FitResult, evaluate_fit
 from mount.orientation import Orientation, as_orientation
 from mount.windows import MountWindow
@@ -34,7 +35,8 @@ def fit_pickup(db, pickup: Pickup, window: MountWindow, orientation: Orientation
     if piece.state != 'picked':
         raise ValueError('纸片尚无有效的实取状态')
     proof = read_frozen_proof(db, piece.proof_id)
-    return evaluate_fit(proof, piece.bounds, window, orientation)
+    shape = piece.shape if piece.shape is not None else shape_from_json(None, piece.bounds)
+    return evaluate_fit(proof, piece.bounds, window, orientation, shape)
 
 
 def save_trial(db, pickup_id: int, window: MountWindow, orientation: Orientation) -> Trial:
@@ -56,10 +58,14 @@ def read_trial(db, trial_id: int) -> Trial:
         raise KeyError('未知试装号')
     window = json.loads(row['window'])
     fit = json.loads(row['fit'])
+    seam_runs = tuple(
+        (tuple(run[0]), tuple(run[1])) for run in fit.get('seam_runs', ())
+    )
     return Trial(trial_id, row['pickup_id'],
                  MountWindow(RectMM(**window['opening']), MarginsMM(**window['margins']),
                              GrainAxis(window['grain'])),
                  Orientation(row['orientation']),
                  FitResult(RectMM(**fit['artwork']), RectMM(**fit['sheet']), RectMM(**fit['outer']),
                            fit['artwork_visible'], tuple(fit['outside_edges']),
-                           GrainAxis(fit['paper_grain']), fit['grain_matches']))
+                           GrainAxis(fit['paper_grain']), fit['grain_matches'],
+                           fit.get('paper_complete', True), seam_runs))

@@ -1,8 +1,10 @@
+import json
 from dataclasses import asdict
 
 from handoff.lineage import LineageError, read_cut_lineage
 from handoff.register import SealedBook, append_book, find_mount_handoff
 from mount.release import read_fixed_mount
+from bench.pieces import read_piece
 from proof.intake import transaction
 
 
@@ -28,7 +30,11 @@ def seal_handoff(db, mount_ids) -> SealedBook:
                 raise HandoffRejected(f'成件 {mount_id} 未固定或出处不可核实') from error
             if lineage.piece_id != mount.piece_id or mount.trial.pickup_id != lineage.pickup_id:
                 raise HandoffRejected(f'成件 {mount_id} 的试装与实取片不匹配')
+            leaf = read_piece(db, mount.piece_id)
+            shape_snapshot = json.loads(leaf.shape.to_json()) if leaf.shape is not None else None
             entries.append({'mount_id': mount.id, 'trial_id': mount.trial.id,
                             'orientation': int(mount.trial.orientation),
-                            'window': asdict(mount.trial.window), 'lineage': asdict(lineage)})
+                            'window': asdict(mount.trial.window),
+                            'shape': shape_snapshot,
+                            'lineage': asdict(lineage)})
         return append_book(db, entries)

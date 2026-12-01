@@ -7,14 +7,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from bench.cuts import CutScopeChanged, OrderSelectionConflict, cut_at_bench
+from bench.cuts import (CutScopeChanged, LocalViewStale, OrderSelectionConflict,
+                         WholeCutEntryBlocked, cut_at_bench, cut_local_at_bench)
 from bench.geometry import BladeRun, CutLine
 from bench.pickup import init_pickups, read_pickup, take_piece
-from bench.pieces import init_pieces, list_on_bench, materialize_root, read_piece
+from bench.pieces import (backfill_piece_shapes, init_pieces, list_on_bench,
+                          materialize_root, read_piece)
 from bench.receipts import init_receipts, read_receipt
+from bench.shape import LocalRunInvalid
+from bench.view import view_fingerprint
 from desk.orders import init_orders, issue_order, submit_order
 from desk.preview import (bounds_text, field, post_form, render_confirm_page,
-                          render_page, render_proof_page, tag_text)
+                          render_page, render_proof_page, run_text, tag_text)
 from desk.results import read_order_result, render_cut_result, render_order_result
 from desk.selection import CutSelection
 from handoff.readback import read_handoff, render_handoff_page
@@ -39,6 +43,7 @@ def initialize_workroom(db):
     for initialize in (init_intake, init_revisions, init_pieces, init_receipts, init_orders,
                        init_pickups, init_trials, init_mounts, init_register):
         initialize(db)
+    backfill_piece_shapes(db)
 
 
 def load_demo(db):
@@ -154,10 +159,17 @@ def _freeze(db, fields):
             f'<p><a href="/proof?id={proof.id}">打开样张 {proof.id} 并查看刀台</a></p>')
 
 
-def _proof(db, fields):
-    proof = read_frozen_proof(db, _identifier(fields))
+def _proof_page(db, proof_id: int, *, alert: str | None = '') -> str:
+    proof = read_frozen_proof(db, proof_id)
     root = materialize_root(db, proof.id)
-    return 200, '固定样张与刀台', render_proof_page(proof, root, list_on_bench(db, proof.paper))
+    token = view_fingerprint(db, proof.paper)
+    return render_proof_page(proof, root, list_on_bench(db, proof.paper),
+                             view_token=token, alert=alert)
+
+
+def _proof(db, fields):
+    proof_id = _identifier(fields)
+    return 200, '固定样张与刀台', _proof_page(db, proof_id)
 
 
 def _issue(db, fields):
@@ -184,6 +196,38 @@ def _order_result(db, fields):
 def _bench_cut(db, fields):
     receipt = cut_at_bench(db, *_cut_fields(fields))
     return 201, '现场实裁成功', render_cut_result(receipt)
+
+
+def _local_cut(db, fields):
+    paper = fields.get('paper', '').strip()
+    token = fields.get('view', '')
+    try:
+        piece_id = _id_value(fields.get('piece_id', ''), 'piece_id')
+        run = BladeRun((_integer(fields.get('x0', ''), 'x0'),
+                        _integer(fields.get('y0', ''), 'y0')),
+                       (_integer(fields.get('x1', ''), 'x1'),
+                        _integer(fields.get('y1', ''), 'y1')))
+    except ValueError as error:
+        body = (f'<p role="alert">{tag_text(error)}</p>'
+                '<p>刀程须为原幅坐标中的非零轴向整数毫米线段。</p>')
+        return 422, '局部刀程不合格', body
+    try:
+        receipt = cut_local_at_bench(db, paper, piece_id, run, token)
+    except LocalViewStale as error:
+        try:
+            piece = read_piece(db, piece_id)
+            body = _proof_page(db, piece.proof_id, alert=str(error))
+        except KeyError:
+            body = f'<p role="alert">{tag_text(error)}</p>'
+        return 409, '所见实物已变', body
+    except LocalRunInvalid as error:
+        try:
+            piece = read_piece(db, piece_id)
+            body = _proof_page(db, piece.proof_id, alert=f'局部刀程不合格：{error}')
+        except KeyError:
+            body = f'<p role="alert">{tag_text(error)}</p>'
+        return 422, '局部刀程不合格', body
+    return 201, '局部实裁成功', render_cut_result(receipt)
 
 
 def _receipt(db, fields):
@@ -213,12 +257,20 @@ def _trial_page(trial):
     fit = trial.fit
     artwork = '图框完整露出' if fit.artwork_visible else '图框残缺或未完整露出'
     margins = '四边留量有纸覆盖' if not fit.outside_edges else '留边越片边 ' + '、'.join(fit.outside_edges)
+    paper = ('窗口连同留量全有纸' if fit.paper_complete
+             else '缺纸：窗口连同留量未能全部落在实物纸形上')
+    if fit.seam_runs:
+        seams = ''.join(f'<li>切缝：实切缝 {run_text(BladeRun(*run))} 与窗口内部重合正长度，不能固定</li>'
+                        for run in fit.seam_runs)
+        seam_item = f'<li>切缝：检测到 {len(fit.seam_runs)} 条与窗口内部正长度重合的实切缝</li>{seams}'
+    else:
+        seam_item = '<li>切缝：窗口内部未与实切缝重合正长度（贴边或碰点可用）</li>'
     grain = '纸纹相符' if fit.grain_matches else f'纸纹冲突，实物沿 {fit.paper_grain}，窗口要求沿 {trial.window.grain}'
     fix = post_form('/mount/fix', 'fix-mount', {'trial_id': trial.id}, '固定成件') if fit.ok else ''
     return (f'<p id="trial-record" data-id="{trial.id}">试装 {trial.id} · 取片 {trial.pickup_id} · '
             f'顺时针 {int(trial.orientation)}°</p>'
             f'<p>片内图框 {bounds_text(fit.artwork)} · 窗口外框 {bounds_text(fit.outer)}</p>'
-            f'<ul><li>{artwork}</li><li>{margins}</li><li>{grain}</li></ul>{fix}'
+            f'<ul><li>{artwork}</li><li>{margins}</li><li>{paper}</li>{seam_item}<li>{grain}</li></ul>{fix}'
             f'<p><a href="/pickup?id={trial.pickup_id}">返回取片，另作试装</a> · '
             f'<a href="/trial?id={trial.id}">复查此次试装</a></p>')
 
@@ -268,6 +320,7 @@ GET_ROUTES = {'/': _home, '/draft': _draft, '/proof': _proof, '/orders/result': 
               '/mount': _mount, '/handoff': _handoff}
 POST_ROUTES = {'/proofs/register': _register, '/proofs/revise': _revise, '/proofs/freeze': _freeze,
                '/orders/issue': _issue, '/orders/submit': _submit, '/bench/cut': _bench_cut,
+               '/bench/local-cut': _local_cut,
                '/bench/pickup': _take, '/mount/trial': _try_mount, '/mount/fix': _fix, '/handoff/seal': _seal}
 
 
@@ -306,10 +359,14 @@ class WorkroomHandler(BaseHTTPRequestHandler):
                 status, title, body = route(db, {key: value[0] for key, value in values.items()})
         except KeyError as error:
             status, title, body = 404, '未找到记录', f'<p role="alert">{tag_text(error.args[0])}</p>'
+        except WholeCutEntryBlocked as error:
+            status, title, body = 409, '整刀入口已禁用', f'<p role="alert">{tag_text(error)}</p>'
         except OrderSelectionConflict as error:
             status, title, body = 409, '裁单改选被拒', f'<p role="alert">{tag_text(error)}</p>'
         except ValueError as error:
             status, title, body = 400, '无法办理', f'<p role="alert">{tag_text(error)}</p>'
+        except Exception as error:  # noqa: BLE001 - 环回工作台不应断连
+            status, title, body = 500, '工作台内部错误', f'<p role="alert">{tag_text(error)}</p>'
         self._send(status, render_page(title, body))
 
     def do_GET(self):

@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from html import escape
 
+from bench.geometry import BladeRun
 from handoff.leftovers import LeftoverEntry, list_leftovers
 from handoff.register import SealedBook, read_book
 from proof.intake import transaction
@@ -15,6 +16,25 @@ class HandoffReadback:
 def read_handoff(db, book_id: int) -> HandoffReadback:
     with transaction(db, write=False):
         return HandoffReadback(read_book(db, book_id), list_leftovers(db))
+
+
+def _shape_and_slits_html(shape) -> str:
+    if not shape:
+        return ''
+    regions = '、'.join(f'[{rect[0]},{rect[2]}) × [{rect[1]},{rect[3]}) mm'
+                        for rect in shape.get('region', ()))
+    runs = []
+    for slit in shape.get('slits', ()):
+        axis, fixed, lo, hi = slit[0], int(slit[1]), int(slit[2]), int(slit[3])
+        if axis == 'x':
+            run = BladeRun((fixed, lo), (fixed, hi))
+        else:
+            run = BladeRun((lo, fixed), (hi, fixed))
+        (x0, y0), (x1, y1) = run.start, run.end
+        runs.append(f'({x0},{y0}) → ({x1},{y1})')
+    slits_text = '；'.join(runs) or '无'
+    return (f'<p>实取纸形（原幅坐标）：{escape(regions)}</p>'
+            f'<p>所据切缝：{escape(slits_text)}</p>')
 
 
 def render_handoff_page(result: HandoffReadback) -> str:
@@ -32,7 +52,8 @@ def render_handoff_page(result: HandoffReadback) -> str:
                        f'原片 {lineage["root_id"]} · 实取纸片 {lineage["piece_id"]} · '
                        f'取片号 {lineage["pickup_id"]}</p>'
                        f'<p>窗口 {window} · 顺时针 {entry["orientation"]}°</p>'
-                       f'<ol class="cut-history">{"".join(cuts)}</ol></article>')
+                       + _shape_and_slits_html(entry.get('shape'))
+                       + f'<ol class="cut-history">{"".join(cuts)}</ol></article>')
     labels = {'on_bench': '在台', 'picked': '已取未固定', 'mounted': '固定待交'}
     leftovers = ''.join(f'<li id="leftover-{item.piece.id}">原幅 {escape(item.piece.paper)} · '
                         f'纸片 {item.piece.id} · {labels[item.status]}</li>' for item in result.leftovers)

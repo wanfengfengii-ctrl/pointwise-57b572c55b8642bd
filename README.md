@@ -46,6 +46,7 @@ python3 -B -m desk.web demo
 | 提交确认单 | `POST /orders/submit` | 确认页原表单含 `order_id,paper,piece_id,axis,mm,x0,y0,x1,y1` |
 | 查原单 | `GET /orders/result` | `id` |
 | 现场裁切 | `POST /bench/cut` | `paper,piece_id,axis,mm` |
+| 局部落刀 | `POST /bench/local-cut` | `paper,piece_id,x0,y0,x1,y1,view`（`view` 为样张页表单所附所见凭据） |
 | 查首执及取片 | `GET /bench/receipt` · `POST /bench/pickup` · `GET /pickup` | 查询传 `id`，取片传 `cut_id,piece_id` |
 | 试装与查试装 | `POST /mount/trial` · `GET /trial` | 试装传 `pickup_id,orientation,grain` 加矩形及留量，查询传 `id` |
 | 固定及查成件 | `POST /mount/fix` · `GET /mount` | 固定传 `trial_id`，查询传 `id` |
@@ -53,4 +54,6 @@ python3 -B -m desk.web demo
 
 矩形字段为 `left,top,right,bottom`，留量字段为 `margin_left,margin_top,margin_right,margin_bottom`。冻结超界、现场刀线无效、取片冲突及不合格试装的固定请求返回 400。未知查询记录返回 404。原裁单范围已变或同号改选返回 409。差异页上的候选按钮会签发新的确认单。相邻纸片的实裁不影响有效原单。原单一旦有实裁，复领从已提交首执取得实际实体、刀程和子片。签存按清单顺序固定成件与根到叶的首执出处，余片始终从当前状态读取。
 
-Python 调用者可用 `proof.intake.connect` 打开 SQLite 连接，再调用 `desk.web.initialize_workroom`。对应业务入口为 `proof.revisions.freeze_proof`、`desk.orders.issue_order` 和 `submit_order`、`bench.cuts.cut_at_bench`、`bench.pickup.take_piece`、`mount.assembly.save_trial`、`mount.release.fix_mount`、`handoff.seal.seal_handoff` 和 `handoff.readback.read_handoff`。网页裁单的授权交接由裁单入口向刀台提交已核对的确认。持久化与事务由各业务入口管理。
+局部落刀（详见 `LOCAL_CUT.md`）在样张页每张在台片卡的 `local-cut-{piece_id}` 表单办理，刀程是原幅坐标中非零轴向整数毫米线段：沿程每个正长度区段两侧都须有该片尚未切开的纸，端点可接纸边或旧缝，刀缝不扣面积。刀程不合格返回 422；表单所见实物已变（含已落刀或已取片）返回 409 并回显当前在台页；两种拒绝均不落刀、不发首执。成功返回 201，首执页给出实际刀程与本次所得片（未分离时为一片，点相触也算分片），各片凭各自生片首执取走。局部裁过的片及其后继片禁用 `/bench/cut`、`/orders/issue` 和未落实的 `/orders/submit`，一律 409；已办成的普通裁单仍按原号复领。试装以转向后片外框为坐标基准，窗口连同留量须全覆盖实物纸形，且不得与实切缝在窗口内部正长度重合（贴边或仅碰一点可用），结果分别报告缺纸与切缝。交班可混签普通件与局部成件，按号查回首次签存的取片号、纸形切缝和按发生顺序排列的首执刀程。`python3 -B check_local_cut.py` 用独立临时库核对上述表单流程；`check_project.py` 已并入该套验收。
+
+Python 调用者可用 `proof.intake.connect` 打开 SQLite 连接，再调用 `desk.web.initialize_workroom`。对应业务入口为 `proof.revisions.freeze_proof`、`desk.orders.issue_order` 和 `submit_order`、`bench.cuts.cut_at_bench` 与 `bench.cuts.cut_local_at_bench`、`bench.pickup.take_piece`、`mount.assembly.save_trial`、`mount.release.fix_mount`、`handoff.seal.seal_handoff` 和 `handoff.readback.read_handoff`。网页裁单的授权交接由裁单入口向刀台提交已核对的确认。持久化与事务由各业务入口管理。

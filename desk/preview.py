@@ -45,18 +45,31 @@ def field(name: str, label: str, value='', *, numeric=False, minimum=None) -> st
             f' value="{tag_text(value)}"{limit}></label>')
 
 
-def render_proof_page(proof: FrozenProof, root: BenchPiece, pieces: list[BenchPiece]) -> str:
+def local_cut_fields() -> str:
+    return (field('x0', '起点 x mm', numeric=True)
+            + field('y0', '起点 y mm', numeric=True)
+            + field('x1', '终点 x mm', numeric=True)
+            + field('y1', '终点 y mm', numeric=True))
+
+
+def render_proof_page(proof: FrozenProof, root: BenchPiece, pieces: list[BenchPiece],
+                      view_token: str = '', alert: str | None = '') -> str:
+    alert_html = f'<p role="alert">{tag_text(alert)}</p>' if alert else ''
     cards = []
     for piece in pieces:
         hidden = {'paper': piece.paper, 'piece_id': piece.id}
         line = field('axis', '刀线轴 x 或 y', 'x') + field('mm', '位置 mm', numeric=True)
+        local_hidden = {'paper': piece.paper, 'piece_id': piece.id, 'view': view_token}
         cards.append(f'<section class="card" id="piece-{piece.id}"><h3>纸片 {piece.id}</h3>'
                      f'<p>{bounds_text(piece.bounds)} · {piece.bounds.width} × {piece.bounds.height} mm</p>'
                      + post_form('/orders/issue', f'issue-{piece.id}', hidden, '查看整刀并领单', line)
                      + post_form('/bench/cut', f'onsite-{piece.id}', hidden, '现场落刀', line)
+                     + post_form('/bench/local-cut', f'local-cut-{piece.id}', local_hidden,
+                                 '按所见落局部刀', local_cut_fields())
                      + '</section>')
     items = ''.join(cards) or '<p>此原幅没有在台纸片。</p>'
-    return (f'<p id="proof-record" data-id="{proof.id}">原幅 {tag_text(proof.paper)} · 固定样张 {proof.id} · '
+    return (alert_html
+            + f'<p id="proof-record" data-id="{proof.id}">原幅 {tag_text(proof.paper)} · 固定样张 {proof.id} · '
             f'{proof.stock.width} × {proof.stock.height} mm · 纸纹 {proof.stock.grain}</p>'
             f'<p id="artwork">图框 {bounds_text(proof.artwork)}</p>'
             f'<p id="outer">留边外框 {bounds_text(proof.outer)}</p>'

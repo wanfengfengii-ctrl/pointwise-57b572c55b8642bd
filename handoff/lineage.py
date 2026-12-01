@@ -4,6 +4,8 @@ from bench.geometry import compute_blade_run, split_bounds
 from bench.pickup import read_pickup
 from bench.pieces import read_piece
 from bench.receipts import CutReceipt, find_parent_receipt
+from bench.shape import (Segment, compute_components, shape_from_json,
+                         validate_local_run)
 from proof.artwork import RectMM
 from proof.revisions import read_frozen_proof
 
@@ -20,6 +22,23 @@ class CutLineage:
 
 class LineageError(ValueError):
     pass
+
+
+def _verify_local_receipt(db, receipt: CutReceipt, parent) -> None:
+    segment = Segment.from_run(receipt.run.start, receipt.run.end)
+    if (segment.axis, segment.fixed) != (receipt.line.axis, int(receipt.line.mm)):
+        raise LineageError('局部首执刀程与刀轴记录不符')
+    parent_shape = parent.shape if parent.shape is not None else shape_from_json(None, parent.bounds)
+    validate_local_run(parent_shape, (receipt.run.start, receipt.run.end))
+    components = compute_components(parent_shape, segment)
+    child_ids = tuple(receipt.children)
+    if len(components) != len(child_ids):
+        raise LineageError('局部首执所得片数与实际纸形不符')
+    for ordinal, (component, child_id) in enumerate(zip(components, child_ids)):
+        child = read_piece(db, child_id)
+        if (child.parent_id != parent.id or child.proof_id != parent.proof_id
+                or child.paper != parent.paper or child.bounds != component.bounds):
+            raise LineageError('局部首执子片与实际纸形不符')
 
 
 def _read_lineage(db, pickup_id: int) -> CutLineage:
@@ -44,13 +63,16 @@ def _read_lineage(db, pickup_id: int) -> CutLineage:
             raise LineageError('取片首执与生片首执不符')
         if cuts and receipt.id >= cuts[-1].id:
             raise LineageError('父片首执须早于子片首执')
-        if receipt.run != compute_blade_run(parent.bounds, receipt.line):
-            raise LineageError('首执刀程与实际父片边界不符')
-        children = tuple(read_piece(db, child_id) for child_id in receipt.children)
-        if (any(child.parent_id != parent.id or child.proof_id != proof.id or child.paper != proof.paper
-                for child in children)
-                or tuple(child.bounds for child in children) != split_bounds(parent.bounds, receipt.line)):
-            raise LineageError('首执子片与实际裁切边界不符')
+        if receipt.kind == 'whole':
+            if receipt.run != compute_blade_run(parent.bounds, receipt.line):
+                raise LineageError('首执刀程与实际父片边界不符')
+            children = tuple(read_piece(db, child_id) for child_id in receipt.children)
+            if (any(child.parent_id != parent.id or child.proof_id != proof.id or child.paper != proof.paper
+                    for child in children)
+                    or tuple(child.bounds for child in children) != split_bounds(parent.bounds, receipt.line)):
+                raise LineageError('首执子片与实际裁切边界不符')
+        else:
+            _verify_local_receipt(db, receipt, parent)
         cuts.append(receipt)
         seen.add(parent.id)
         piece = parent
